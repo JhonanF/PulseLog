@@ -8,9 +8,22 @@ use rusqlite::{params, Connection};
 use thiserror::Error;
 use tokio::sync::oneshot;
 
+use crate::alerts::AlertRuleRow;
 use crate::config::PulseConfig;
-use crate::db::{open_writer_conn, shrink_memory};
-use crate::model::{Lane, TriagedEvent};
+use crate::db::{open_writer_conn, record_deploy, shrink_memory};
+use crate::model::{DeployMarker, Lane, TriagedEvent};
+
+#[derive(Debug, Clone)]
+pub struct AlertDeliveryRecord {
+    pub rule_id: String,
+    pub ts_ms: i64,
+    pub severity: String,
+    pub summary: String,
+    pub payload_json: String,
+    pub delivered: bool,
+    pub error_msg: Option<String>,
+    pub update_last_fired: bool,
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BatchStats {
@@ -37,6 +50,47 @@ enum WriterCommand {
     Event(Box<TriagedEvent>),
     Flush(oneshot::Sender<Result<BatchStats, String>>),
     Shutdown(oneshot::Sender<Result<BatchStats, String>>),
+    UpdateBugStatus {
+        fingerprint: String,
+        status: String,
+        ack: oneshot::Sender<Result<bool, String>>,
+    },
+    RecordDeploy {
+        marker: DeployMarker,
+        ack: oneshot::Sender<Result<(), String>>,
+    },
+    CreateApiKey {
+        id: String,
+        name: String,
+        key_prefix: String,
+        key_hash: String,
+        scopes: String,
+        created_at_ms: i64,
+        ack: oneshot::Sender<Result<(), String>>,
+    },
+    RevokeApiKey {
+        id: String,
+        revoked_at_ms: i64,
+        ack: oneshot::Sender<Result<bool, String>>,
+    },
+    CreateAlertRule {
+        rule: Box<AlertRuleRow>,
+        ack: oneshot::Sender<Result<(), String>>,
+    },
+    DeleteAlertRule {
+        id: String,
+        ack: oneshot::Sender<Result<bool, String>>,
+    },
+    RecordAlertDelivery {
+        delivery: Box<AlertDeliveryRecord>,
+        ack: oneshot::Sender<Result<(), String>>,
+    },
+    RunRetention {
+        cutoff_ts_ms: i64,
+        batch_size: usize,
+        max_batches: usize,
+        ack: oneshot::Sender<Result<u64, String>>,
+    },
 }
 
 #[derive(Clone)]
@@ -113,12 +167,128 @@ impl AsyncWriterHandle {
                             };
                             let _ = ack.send(res);
                         }
+                        Some(WriterCommand::UpdateBugStatus {
+                            fingerprint,
+                            status,
+                            ack,
+                        }) => {
+                            let res = conn
+                                .execute(
+                                    "UPDATE bug_incidents SET status = ?1 WHERE fingerprint = ?2",
+                                    params![status, fingerprint],
+                                )
+                                .map(|rows| rows > 0)
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::RecordDeploy { marker, ack }) => {
+                            let res = record_deploy(&conn, &marker).map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::CreateApiKey {
+                            id,
+                            name,
+                            key_prefix,
+                            key_hash,
+                            scopes,
+                            created_at_ms,
+                            ack,
+                        }) => {
+                            let res = conn
+                                .execute(
+                                    "
+                                    INSERT INTO api_keys (id, name, key_prefix, key_hash, scopes, created_at_ms)
+                                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                                    ",
+                                    params![id, name, key_prefix, key_hash, scopes, created_at_ms],
+                                )
+                                .map(|_| ())
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::RevokeApiKey {
+                            id,
+                            revoked_at_ms,
+                            ack,
+                        }) => {
+                            let res = conn
+                                .execute(
+                                    "UPDATE api_keys SET revoked_at_ms = ?1 WHERE id = ?2 AND revoked_at_ms IS NULL",
+                                    params![revoked_at_ms, id],
+                                )
+                                .map(|rows| rows > 0)
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::CreateAlertRule { rule, ack }) => {
+                            let res = conn
+                                .execute(
+                                    "
+                                    INSERT INTO alert_rules (
+                                        id, name, service, condition_type, threshold,
+                                        window_sec, cooldown_sec, webhook_url, enabled, last_fired_ms
+                                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                                    ",
+                                    params![
+                                        rule.id,
+                                        rule.name,
+                                        rule.service,
+                                        rule.condition_type,
+                                        rule.threshold,
+                                        rule.window_sec,
+                                        rule.cooldown_sec,
+                                        rule.webhook_url,
+                                        i64::from(rule.enabled),
+                                        rule.last_fired_ms,
+                                    ],
+                                )
+                                .map(|_| ())
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::DeleteAlertRule { id, ack }) => {
+                            let res = conn
+                                .execute("DELETE FROM alert_rules WHERE id = ?1", params![id])
+                                .map(|rows| rows > 0)
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::RecordAlertDelivery { delivery, ack }) => {
+                            let res = execute_record_alert_delivery(&mut conn, &delivery)
+                                .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
+                        Some(WriterCommand::RunRetention {
+                            cutoff_ts_ms,
+                            batch_size,
+                            max_batches,
+                            ack,
+                        }) => {
+                            let res = execute_retention_batches(
+                                &mut conn,
+                                cutoff_ts_ms,
+                                batch_size,
+                                max_batches,
+                            )
+                            .map_err(|e| e.to_string());
+                            let _ = ack.send(res);
+                        }
                         Some(WriterCommand::Shutdown(ack)) => {
                             loop {
                                 match rx.try_recv() {
                                     Ok(WriterCommand::Event(evt)) => buffer.push(*evt),
-                                    Ok(WriterCommand::Flush(_))
-                                    | Ok(WriterCommand::Shutdown(_)) => {}
+                                    Ok(
+                                        WriterCommand::Flush(_)
+                                        | WriterCommand::Shutdown(_)
+                                        | WriterCommand::UpdateBugStatus { .. }
+                                        | WriterCommand::RecordDeploy { .. }
+                                        | WriterCommand::CreateApiKey { .. }
+                                        | WriterCommand::RevokeApiKey { .. }
+                                        | WriterCommand::CreateAlertRule { .. }
+                                        | WriterCommand::DeleteAlertRule { .. }
+                                        | WriterCommand::RecordAlertDelivery { .. }
+                                        | WriterCommand::RunRetention { .. },
+                                    ) => {}
                                     Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => {
                                         break
                                     }
@@ -192,6 +362,140 @@ impl AsyncWriterHandle {
     pub async fn shutdown(&self) -> Result<BatchStats, WriterError> {
         let (ack_tx, ack_rx) = oneshot::channel();
         self.send_control(WriterCommand::Shutdown(ack_tx)).await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn update_bug_status(
+        &self,
+        fingerprint: String,
+        status: String,
+    ) -> Result<bool, WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::UpdateBugStatus {
+            fingerprint,
+            status,
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn record_deploy(&self, marker: DeployMarker) -> Result<(), WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::RecordDeploy {
+            marker,
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn create_api_key(
+        &self,
+        id: String,
+        name: String,
+        key_prefix: String,
+        key_hash: String,
+        scopes: String,
+        created_at_ms: i64,
+    ) -> Result<(), WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::CreateApiKey {
+            id,
+            name,
+            key_prefix,
+            key_hash,
+            scopes,
+            created_at_ms,
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn revoke_api_key(
+        &self,
+        id: String,
+        revoked_at_ms: i64,
+    ) -> Result<bool, WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::RevokeApiKey {
+            id,
+            revoked_at_ms,
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn create_alert_rule(&self, rule: AlertRuleRow) -> Result<(), WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::CreateAlertRule {
+            rule: Box::new(rule),
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn delete_alert_rule(&self, id: String) -> Result<bool, WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::DeleteAlertRule { id, ack: ack_tx })
+            .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn record_alert_delivery(
+        &self,
+        delivery: AlertDeliveryRecord,
+    ) -> Result<(), WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::RecordAlertDelivery {
+            delivery: Box::new(delivery),
+            ack: ack_tx,
+        })
+        .await?;
+        ack_rx
+            .await
+            .map_err(|_| WriterError::ChannelClosed)?
+            .map_err(WriterError::Sqlite)
+    }
+
+    pub async fn run_retention(
+        &self,
+        cutoff_ts_ms: i64,
+        batch_size: usize,
+        max_batches: usize,
+    ) -> Result<u64, WriterError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.send_control(WriterCommand::RunRetention {
+            cutoff_ts_ms,
+            batch_size: batch_size.max(100),
+            max_batches: max_batches.max(1),
+            ack: ack_tx,
+        })
+        .await?;
         ack_rx
             .await
             .map_err(|_| WriterError::ChannelClosed)?
@@ -475,4 +779,87 @@ fn add_stats(dst: &mut BatchStats, src: BatchStats) {
     dst.security_events += src.security_events;
     dst.anomalies += src.anomalies;
     dst.secret_leaks += src.secret_leaks;
+}
+
+fn execute_record_alert_delivery(
+    conn: &mut Connection,
+    delivery: &AlertDeliveryRecord,
+) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if delivery.update_last_fired {
+        tx.execute(
+            "UPDATE alert_rules SET last_fired_ms = ?1 WHERE id = ?2",
+            params![delivery.ts_ms, delivery.rule_id],
+        )?;
+    }
+    tx.execute(
+        "
+        INSERT INTO alert_history (
+            rule_id, ts_ms, severity, summary, payload_json, delivered, error_msg
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        ",
+        params![
+            delivery.rule_id,
+            delivery.ts_ms,
+            delivery.severity,
+            delivery.summary,
+            delivery.payload_json,
+            i64::from(delivery.delivered),
+            delivery.error_msg,
+        ],
+    )?;
+    tx.commit()
+}
+
+fn execute_retention_batches(
+    conn: &mut Connection,
+    cutoff_ts_ms: i64,
+    batch_size: usize,
+    max_batches: usize,
+) -> rusqlite::Result<u64> {
+    let mut deleted_logs = 0u64;
+    let chunk_limit = batch_size as i64;
+
+    for _ in 0..max_batches {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let affected = tx.execute(
+            "
+            DELETE FROM logs
+            WHERE id IN (
+                SELECT id FROM logs
+                WHERE ts_ms < ?1
+                LIMIT ?2
+            )
+            ",
+            params![cutoff_ts_ms, chunk_limit],
+        )?;
+        tx.commit()?;
+        deleted_logs += affected as u64;
+        if affected < batch_size {
+            break;
+        }
+    }
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "DELETE FROM anomalies WHERE ts_ms < ?1",
+        params![cutoff_ts_ms],
+    )?;
+    tx.execute(
+        "DELETE FROM security_events WHERE last_seen_ms < ?1",
+        params![cutoff_ts_ms],
+    )?;
+    tx.execute(
+        "DELETE FROM metrics_1m WHERE bucket_ms < ?1",
+        params![cutoff_ts_ms],
+    )?;
+    tx.execute(
+        "DELETE FROM alert_history WHERE ts_ms < ?1",
+        params![cutoff_ts_ms],
+    )?;
+    tx.commit()?;
+
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA optimize;");
+    let _ = shrink_memory(conn);
+    Ok(deleted_logs)
 }

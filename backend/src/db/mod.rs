@@ -13,9 +13,10 @@ use crate::model::DeployMarker;
 
 pub use diff::{diff_databases, BugDelta, DiffReport, LatencyRegression};
 pub use reader::{
-    AnomalyRow, BugIncidentRow, DbReader, LogRow, SecretLeakRow, SecurityEventRow, SummaryStats,
+    AnomalyRow, BugIncidentRow, DbReader, LogRow, MetricBucketRow, MetricsOverview, PaginatedLogs,
+    SecretLeakRow, SecurityEventRow, SummaryStats,
 };
-pub use writer::{write_batch, AsyncWriterHandle, BatchStats, WriterError};
+pub use writer::{write_batch, AlertDeliveryRecord, AsyncWriterHandle, BatchStats, WriterError};
 
 pub fn daily_db_path(data_dir: &Path, ts_ms: i64) -> PathBuf {
     let dt = DateTime::<Utc>::from_timestamp_millis(ts_ms).unwrap_or_else(Utc::now);

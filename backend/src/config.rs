@@ -15,6 +15,16 @@ pub const DEFAULT_NOISE_PATHS: &[&str] = &[
 #[derive(Debug, Clone)]
 pub struct PulseConfig {
     pub data_dir: PathBuf,
+    pub bind_addr: String,
+    pub max_body_bytes: usize,
+    pub rate_limit_per_min: u32,
+    pub export_dedup_cap: usize,
+    pub admin_key: Option<String>,
+    pub webhook_secret: String,
+    pub retention_days: u32,
+    pub retention_batch_size: usize,
+    pub alert_eval_interval_sec: u64,
+    pub allow_private_webhooks: bool,
     pub batch_size: usize,
     pub flush_interval_ms: u64,
     pub channel_capacity: usize,
@@ -29,6 +39,16 @@ impl Default for PulseConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("./data"),
+            bind_addr: "127.0.0.1:8080".to_string(),
+            max_body_bytes: 2 * 1024 * 1024,
+            rate_limit_per_min: 600,
+            export_dedup_cap: 250_000,
+            admin_key: None,
+            webhook_secret: "pulselog-change-me-webhook-secret".to_string(),
+            retention_days: 14,
+            retention_batch_size: 5_000,
+            alert_eval_interval_sec: 15,
+            allow_private_webhooks: false,
             batch_size: 500,
             flush_interval_ms: 100,
             channel_capacity: 2048,
@@ -53,6 +73,42 @@ impl PulseConfig {
             if !trimmed.is_empty() {
                 cfg.data_dir = PathBuf::from(trimmed);
             }
+        }
+        if let Ok(val) = env::var("PULSELOG_BIND_ADDR") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.bind_addr = trimmed.to_string();
+            }
+        }
+        if let Some(val) = parse_env_usize("PULSELOG_MAX_BODY_BYTES") {
+            cfg.max_body_bytes = val.max(1024);
+        }
+        if let Some(val) = parse_env_u64("PULSELOG_RATE_LIMIT_PER_MIN") {
+            cfg.rate_limit_per_min = u32::try_from(val).unwrap_or(u32::MAX).max(1);
+        }
+        if let Some(val) = parse_env_usize("PULSELOG_EXPORT_DEDUP_CAP") {
+            cfg.export_dedup_cap = val.max(1_000);
+        }
+        if let Ok(val) = env::var("PULSELOG_ADMIN_KEY") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.admin_key = Some(trimmed.to_string());
+            }
+        }
+        if let Ok(val) = env::var("PULSELOG_WEBHOOK_SECRET") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.webhook_secret = trimmed.to_string();
+            }
+        }
+        if let Some(val) = parse_env_u64("PULSELOG_RETENTION_DAYS") {
+            cfg.retention_days = u32::try_from(val).unwrap_or(365).max(1);
+        }
+        if let Some(val) = parse_env_u64("PULSELOG_ALERT_INTERVAL_SEC") {
+            cfg.alert_eval_interval_sec = val.max(5);
+        }
+        if let Ok(val) = env::var("PULSELOG_ALLOW_PRIVATE_WEBHOOKS") {
+            cfg.allow_private_webhooks = matches!(val.trim(), "1" | "true" | "TRUE" | "yes");
         }
         if let Some(val) = parse_env_usize("PULSELOG_BATCH_SIZE") {
             cfg.batch_size = val.max(1);

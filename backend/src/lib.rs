@@ -1,6 +1,10 @@
+pub mod alerts;
+pub mod api;
 pub mod cli;
 pub mod config;
 pub mod db;
 pub mod model;
+pub mod query;
+pub mod security;
 pub mod triage;
 pub mod xray;
