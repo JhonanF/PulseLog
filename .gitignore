@@ -1,0 +1,10 @@
+target/
+*.db
+*.db-wal
+*.db-shm
+data/
+node_modules/
+dist/
+.env
+.env.local
+*.log
