@@ -1,5 +1,6 @@
 # PulseLog
 
+[![CI](https://github.com/JhonanF/PulseLog/actions/workflows/ci.yml/badge.svg)](https://github.com/JhonanF/PulseLog/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-1.82%2B-000000?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5-003B57?style=flat-square&logo=sqlite)](https://www.sqlite.org/fts5.html)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
@@ -10,22 +11,24 @@ Single-binary Rust log triage and observability engine backed by daily SQLite WA
 
 ## Quickstart
 
-Build the frontend and single release binary:
+### From Source
 
 ```bash
-cd frontend && npm install && npm run build
+cd frontend && npm ci && npm run build
 cd ../backend && cargo build --release
-```
-
-Run the server with embedded web UI and sample demo data (binds to `127.0.0.1:8080` by default):
-
-```bash
 ./target/release/pulselog serve --demo
 ```
 
-> On first boot PulseLog prints a one-time bootstrap admin API key. For remote VPS access, keep it bound to `127.0.0.1:8080` and connect via SSH tunnel (`ssh -L 8080:127.0.0.1:8080 user@vps`) or Tailscale. Use `--no-ui` for API-only mode.
+### With Docker Compose
 
-CLI workflows (zero open ports):
+```bash
+export PULSELOG_ADMIN_KEY="pl_live_$(openssl rand -hex 24)"
+docker compose up -d
+```
+
+> Both modes bind to `127.0.0.1:8080` by default so the console is never exposed publicly. For remote VPS access, connect via SSH tunnel (`ssh -N -L 8080:127.0.0.1:8080 user@vps`) or Tailscale. Use `--no-ui` for API-only mode.
+
+### CLI Workflows (Zero Open Ports)
 
 ```bash
 docker logs -f my-app | ./target/release/pulselog watch --service my-app
@@ -59,7 +62,7 @@ flowchart LR
 | `NOISE` | `/health`, static assets (`2xx`/`3xx`), `DEBUG` | Counted in `metrics_1m` only (excluded from FTS5) |
 | `TRAFFIC` | Normal requests and operational logs | `logs` + `logs_fts` |
 | `BUGS` | `5xx`, `ERROR`/`FATAL`, stacktraces | `bug_incidents` (fingerprinted + deduplicated) |
-| `SECURITY` | SQLi, traversal, `/.env` probes, XSS, brute force, `429` | `security_events` (grouped by IP hash) |
+| `SECURITY` | SQLi, traversal, `/.env` / `wp-admin` probes, XSS, brute force, `429` | `security_events` (grouped by daily salted IP hash) |
 | `ANOMALIES` | EWMA latency spikes, malformed lines, novel patterns | `anomalies` |
 
 ---
@@ -74,7 +77,29 @@ flowchart LR
 | Security & Alerts | `sha2`, `hmac`, `subtle`, `reqwest` (rustls) | Constant-time API keys, HMAC-SHA256 webhooks, DNS-checked SSRF guard |
 | Exports | `rayon`, `csv`, `zip` (RAII disk spool) | Constant-RAM streaming NDJSON, CSV, and deflated ZIP exports |
 | Web Console | React 19 + TypeScript Strict + Tailwind v4 | Embedded inside the binary via `rust-embed` |
-| SDKs | `sdks/nextjs-middleware.ts`, `sdks/fastapi-middleware.py` | Bounded micro-batching with short timeouts and safe drop |
+| SDKs | `sdks/nextjs-middleware.ts`, `sdks/fastapi-middleware.py` | Bounded micro-batching with short timeouts and fail-open drop |
+
+---
+
+## Benchmarks
+
+Reproducible end-to-end pipeline benchmark (JSON parse + secret scan + 5-lane triage + SQLite WAL/FTS5 write + 100 FTS5 queries):
+
+```bash
+cd backend
+cargo run --release --example bench -- --counts 100000,1000000
+# Optional 5M stress run:
+cargo run --release --example bench -- --counts 100000,1000000,5000000
+```
+
+Measured reference run (full pipeline including FTS5 indexing and `wal_checkpoint(TRUNCATE)`):
+
+| Logs | Elapsed | Throughput | Noise Filtered | Indexed Rows | SQLite DB Size | FTS5 p50 | FTS5 p95 | FTS5 p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 10.03s | 9,968 logs/s | 45.0% | 55,000 | 19.38 MB | 23.51 ms | 52.18 ms | 56.58 ms |
+| 1,000,000 | 110.35s | 9,062 logs/s | 45.0% | 550,000 | 188.20 MB | 166.31 ms | 294.35 ms | 299.41 ms |
+
+> Throughput and latency vary by CPU, disk I/O, and workload mix. Daily `.db` rotation keeps active per-day databases compact.
 
 ---
 
@@ -93,7 +118,7 @@ cd ../backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings 
 - [x] **Phase 2:** HTTP server (`axum 0.8`), gzip ingestion, scoped API keys, parameterized query parser (`meta.*`), composite cursor pagination, and streaming exports (NDJSON / CSV / ZIP).
 - [x] **Phase 3:** Live Tail SSE, Push-First alerts (Telegram / Discord / HMAC webhooks + SSRF guard), Daily Digest, and batched TTL retention.
 - [x] **Phase 4:** Embedded React 19 + TypeScript Strict + Tailwind v4 forensic UI (`rust-embed`), `--demo` / `--no-ui` flags, and Next.js / FastAPI micro-batching SDKs.
-- [ ] **Phase 5:** Reproducible benchmarks (`100K` / `1M` / `5M`), multi-stage Docker image, and GitHub Actions CI.
+- [x] **Phase 5:** Reproducible benchmarks (`bench` example), multi-stage `Dockerfile` + `docker-compose.yml`, and GitHub Actions CI.
 
 ---
 

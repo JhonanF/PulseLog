@@ -1,0 +1,24 @@
+services:
+  pulselog:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: pulselog:latest
+    container_name: pulselog
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      PULSELOG_ADMIN_KEY: "${PULSELOG_ADMIN_KEY:-}"
+      PULSELOG_RETENTION_DAYS: "${PULSELOG_RETENTION_DAYS:-14}"
+    volumes:
+      - pulselog_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pulselog_data:
