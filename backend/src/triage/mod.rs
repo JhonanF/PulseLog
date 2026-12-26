@@ -40,7 +40,6 @@ impl TriageEngine {
         // Always inspect security first so attackers probing /health?cmd=../ aren't dropped as noise
         let security_finding = self.security.inspect(&event);
 
-        // 1. Noise lane
         if !has_leaks && security_finding.is_none() && self.is_noise(&event) {
             return TriagedEvent {
                 event,
@@ -53,7 +52,6 @@ impl TriageEngine {
             };
         }
 
-        // 2. Security lane
         if let Some(sec) = security_finding {
             let ctx = self.blackbox.snapshot_before(
                 &event.service,
@@ -73,7 +71,6 @@ impl TriageEngine {
             };
         }
 
-        // 3. Bugs lane
         if event.level >= LogLevel::Error
             || event.status_code.is_some_and(|s| s >= 500)
             || event.stacktrace.is_some()
@@ -96,7 +93,6 @@ impl TriageEngine {
             };
         }
 
-        // 4. Anomalies lane ("los raros")
         if let Some(anom) = self.anomaly.inspect(&event) {
             let ctx = self.blackbox.snapshot_before(
                 &event.service,
@@ -116,7 +112,6 @@ impl TriageEngine {
             };
         }
 
-        // 5. Traffic lane
         self.blackbox.record(&event);
         TriagedEvent {
             event,

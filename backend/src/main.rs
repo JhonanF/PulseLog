@@ -9,7 +9,7 @@ use pulselog::config::PulseConfig;
 #[command(
     name = "pulselog",
     version,
-    about = "Lightweight X-Ray log triage, secret leak radar, and SQLite FTS5 engine"
+    about = "Lightweight single-binary log triage and SQLite FTS5 observability engine"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -18,53 +18,53 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Scan a historical log file through the X-Ray parser and triage it into a clean .db
+    /// Scan a log file into a structured SQLite database
     Scan {
-        /// Path to the log file to scan
+        /// Path to the input log file
         file: PathBuf,
-        /// Optional explicit SQLite .db output path
+        /// Output SQLite .db path (defaults to daily file in data dir)
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Default service name when not present in the log line
+        /// Fallback service name
         #[arg(long, default_value = "app")]
         service: String,
-        /// Default environment name
+        /// Fallback environment name
         #[arg(long, default_value = "prod")]
         env: String,
     },
-    /// Watch live logs from a file or stdin pipe with Bat-Signal alerting
+    /// Tail a file or stdin stream with live high-severity alerts
     Watch {
-        /// Optional file path to tail (defaults to reading stdin)
+        /// File path to tail (reads stdin when omitted)
         file: Option<PathBuf>,
-        /// Optional explicit SQLite .db output path
+        /// Output SQLite .db path (defaults to daily file in data dir)
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Default service name
+        /// Fallback service name
         #[arg(long, default_value = "app")]
         service: String,
-        /// Default environment name
+        /// Fallback environment name
         #[arg(long, default_value = "prod")]
         env: String,
     },
-    /// Forensic comparison between two daily PulseLog .db files
+    /// Compare two daily PulseLog .db files
     Diff {
-        /// Older baseline .db file
+        /// Baseline .db file
         old_db: PathBuf,
-        /// Newer .db file to compare against baseline
+        /// Target .db file
         new_db: PathBuf,
     },
-    /// Record a deployment marker so new bugs are tagged with the offending version
+    /// Record a deployment marker for regression attribution
     MarkDeploy {
-        /// Service identifier (e.g. checkout-api)
+        /// Service name
         #[arg(long)]
         service: String,
-        /// Release or commit version (e.g. v1.4.2)
+        /// Release version or commit SHA
         #[arg(long)]
         version: String,
-        /// Optional explicit SQLite .db output path
+        /// Target SQLite .db path
         #[arg(long)]
         db: Option<PathBuf>,
-        /// Optional deploy notes
+        /// Optional release notes
         #[arg(long)]
         notes: Option<String>,
     },

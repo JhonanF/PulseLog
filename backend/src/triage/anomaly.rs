@@ -72,7 +72,6 @@ impl AnomalyDetector {
     pub fn inspect(&mut self, event: &ParsedEvent) -> Option<AnomalyFinding> {
         let current_svc_count = self.increment_service_count(&event.service);
 
-        // 1. Malformed / broken JSON / binary garbage line
         if event.malformed {
             self.record_fingerprint(event.fingerprint_u64);
             return Some(AnomalyFinding {
@@ -88,7 +87,6 @@ impl AnomalyDetector {
             });
         }
 
-        // 2. EWMA latency spike on 2xx/3xx responses (silent degradation)
         if let Some(latency_ms) = event.latency_ms {
             if event.status_code.is_some_and(|s| (200..=399).contains(&s)) && latency_ms > 0.0 {
                 let key = (
@@ -102,7 +100,6 @@ impl AnomalyDetector {
             }
         }
 
-        // 3. Novelty pattern after warmup (new WARN or unusual unseen pattern)
         let is_new = self.record_fingerprint(event.fingerprint_u64);
         if is_new && current_svc_count > NOVELTY_WARMUP && event.level >= LogLevel::Warn {
             return Some(AnomalyFinding {

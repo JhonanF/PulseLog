@@ -290,7 +290,6 @@ fn test_security_signatures_and_brute_force_bounded() {
     assert_eq!(tri.lane, Lane::Security);
     assert_eq!(tri.security.expect("sec").attack_type, "xss");
 
-    // Brute force: 20 x 401 from same IP within 60s
     let mut hit_brute = false;
     for i in 0..20 {
         let line = r#"{"service":"auth","method":"POST","path":"/login","status":401,"ip":"45.1.2.3","msg":"denied"}"#;
@@ -307,7 +306,6 @@ fn test_security_signatures_and_brute_force_bounded() {
     }
     assert!(hit_brute, "expected brute_force trigger at 20th 401");
 
-    // Verify bounded eviction cap
     let mut sec = SecurityDetector::new();
     for i in 0..(MAX_TRACKED_IPS + 500) {
         let line = format!(
@@ -327,7 +325,6 @@ fn test_anomaly_ewma_latency_malformed_and_novel_pattern() {
     let xray = XRayEngine::new("salt");
     let mut triage = TriageEngine::new(vec!["/health".to_string()]);
 
-    // Baseline 15 fast 200 OK requests
     for i in 0..15 {
         let line = r#"{"service":"orders","method":"GET","path":"/api/orders","status":200,"latency_ms":45.0,"msg":"ok"}"#;
         let (ev, leaks) = xray.inspect(line, None, "orders", "prod", 10_000 + i * 1000);
@@ -335,21 +332,18 @@ fn test_anomaly_ewma_latency_malformed_and_novel_pattern() {
         assert_eq!(tri.lane, Lane::Traffic);
     }
 
-    // Sudden 200 OK latency spike (silent degradation)
     let spike = r#"{"service":"orders","method":"GET","path":"/api/orders","status":200,"latency_ms":2400.0,"msg":"ok"}"#;
     let (ev, leaks) = xray.inspect(spike, None, "orders", "prod", 30_000);
     let tri = triage.triage(ev, leaks);
     assert_eq!(tri.lane, Lane::Anomalies);
     assert_eq!(tri.anomaly.expect("anom").anomaly_kind, "latency_spike");
 
-    // Malformed broken JSON
     let broken = r#"{"service":"orders","level":"INFO","broken"#;
     let (ev, leaks) = xray.inspect(broken, None, "orders", "prod", 31_000);
     let tri = triage.triage(ev, leaks);
     assert_eq!(tri.lane, Lane::Anomalies);
     assert_eq!(tri.anomaly.expect("anom").anomaly_kind, "malformed_line");
 
-    // Warm up service past 20 events, then emit novel WARN pattern
     for i in 0..10 {
         let line = r#"{"service":"orders","level":"INFO","msg":"heartbeat ok"}"#;
         let (ev, leaks) = xray.inspect(line, None, "orders", "prod", 32_000 + i * 100);
@@ -446,7 +440,6 @@ fn test_fts5_search_and_json_extract_validation() {
     write_batch(&mut conn, &batch).expect("write");
 
     let reader = DbReader::open(&db_path, &cfg).expect("reader");
-    // Reserved FTS5 operators in query must never fail syntax check
     let hits = reader
         .search_fts("Gateway timeout NOT NEAR :", Some(Lane::Bugs), None, 20)
         .expect("fts query must succeed safely");
@@ -462,7 +455,6 @@ fn test_fts5_search_and_json_extract_validation() {
         .expect("nested json extract");
     assert_eq!(nested_hits.len(), 1);
 
-    // Invalid json path injection attempt rejected
     assert!(reader
         .search_by_json_field("provider') OR 1=1--", "x", 10)
         .is_err());
@@ -548,7 +540,6 @@ fn test_forensic_diff_databases() {
     let cfg = test_config();
     let xray = XRayEngine::new(&cfg.ip_salt);
 
-    // Day 1: 1 old bug (resolved on day 2), 1 persistent bug (x2), fast latency (50ms)
     {
         let mut conn = open_writer_conn(&old_db, &cfg).expect("old writer");
         let mut triage = TriageEngine::new(vec![]);
@@ -568,7 +559,6 @@ fn test_forensic_diff_databases() {
         write_batch(&mut conn, &batch).expect("write old");
     }
 
-    // Day 2: new bug + worsened bug (x5) + secret leak + slow latency (250ms)
     {
         let mut conn = open_writer_conn(&new_db, &cfg).expect("new writer");
         let mut triage = TriageEngine::new(vec![]);

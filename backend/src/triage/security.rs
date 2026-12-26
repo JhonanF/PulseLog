@@ -44,7 +44,6 @@ impl SecurityDetector {
     pub fn inspect(&mut self, event: &ParsedEvent) -> Option<SecurityFinding> {
         let ip_hash = event.ip_hash.as_deref().unwrap_or("unknown");
 
-        // 1. Signature-based checks on path and message
         let target_path = event.path.as_deref().unwrap_or("");
         if let Some((attack_type, severity)) = match_signatures(target_path, &event.message) {
             return Some(SecurityFinding {
@@ -58,7 +57,6 @@ impl SecurityDetector {
             });
         }
 
-        // 2. Behavioral checks (brute-force 401/403 & rate abuse 429) in 60s sliding window
         if let Some(status) = event.status_code {
             if matches!(status, 401 | 403 | 429) && event.ip_hash.is_some() {
                 return self.track_ip_status(event, ip_hash, status);

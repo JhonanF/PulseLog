@@ -40,7 +40,6 @@ impl XRayEngine {
         );
         let mut leaks: Vec<SecretLeakFinding> = Vec::new();
 
-        // Redact path first once so every leak finding reuses the safe path without extra regex runs
         let safe_path = if let Some(path) = raw.path.take() {
             let (redacted_path, path_hits) = self.scanner.scan_and_redact(&path);
             record_leaks(

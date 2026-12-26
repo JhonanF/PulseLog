@@ -357,7 +357,6 @@ pub fn write_batch(conn: &mut Connection, batch: &[TriagedEvent]) -> rusqlite::R
                 lat_cnt,
             ])?;
 
-            // Secret leaks are recorded even if event is otherwise traffic/bug/security
             for leak in &item.leaks {
                 upsert_leak.execute(params![
                     leak.service,

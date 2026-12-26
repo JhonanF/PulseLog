@@ -65,18 +65,15 @@ pub fn parse_raw_event(
 ) -> RawParsedEvent {
     let trimmed = primary_line.trim_start_matches('\u{FEFF}').trim();
 
-    // Stage 1: JSON structured log
     if trimmed.starts_with('{') {
         if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
             return parse_json_object(map, stacktrace, default_service, default_env, now_ms);
         }
-        // Broken JSON -> malformed free-text event
         let mut evt = parse_free_text(trimmed, stacktrace, default_service, default_env, now_ms);
         evt.malformed = true;
         return evt;
     }
 
-    // Stage 2: HTTP access logs (Nginx/Apache, Uvicorn/FastAPI, Express/Morgan)
     if let Some(evt) = parse_nginx_access(
         trimmed,
         stacktrace.clone(),
@@ -96,7 +93,6 @@ pub fn parse_raw_event(
         return evt;
     }
 
-    // Stage 3: Logfmt (at least 2 valid key=value pairs)
     if let Some(evt) = parse_logfmt(
         trimmed,
         stacktrace.clone(),
@@ -107,7 +103,6 @@ pub fn parse_raw_event(
         return evt;
     }
 
-    // Stage 4: Free text / syslog
     parse_free_text(trimmed, stacktrace, default_service, default_env, now_ms)
 }
 
@@ -505,7 +500,6 @@ fn take_ts(map: &mut Map<String, Value>, keys: &[&str]) -> Option<i64> {
             match v {
                 Value::Number(n) => {
                     if let Some(i) = n.as_i64() {
-                        // Heuristic: seconds vs milliseconds
                         return Some(if i < 10_000_000_000 { i * 1000 } else { i });
                     }
                 }
